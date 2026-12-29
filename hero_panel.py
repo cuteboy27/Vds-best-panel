@@ -1679,17 +1679,54 @@ def install_self():
     pr(f"  ok    panel code in {PANEL_DIR}/hero_panel.py")
 
 
-def setup_admin(user, port):
-    creds = sp(CONF + "/admin.txt")
-    if os.path.exists(creds):
-        pr(f"  ok    existing admin kept (credentials in {CONF}/admin.txt)")
-        return None
-    pw = rand_pw(18)
+def valid_user(u):
+    return re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", u) is not None
+
+
+def ask_admin(cli_user):
+    """Admin username and password come from the person installing, never from the code.
+    Order: --admin-user / HERO_ADMIN_USER / prompt; password: HERO_ADMIN_PASS / prompt (typed twice)."""
+    interactive = sys.stdin.isatty() and not DRY
+    user = cli_user or os.environ.get("HERO_ADMIN_USER", "")
+    if not user:
+        user = (input("Admin username [admin]: ").strip() if interactive else "") or "admin"
+    if not valid_user(user):
+        sys.exit("admin username: 3-32 characters, letters, digits, . _ - only")
+    pw = os.environ.get("HERO_ADMIN_PASS", "")
+    if pw and len(pw) < 8:
+        sys.exit("HERO_ADMIN_PASS must be at least 8 characters")
+    if not pw and interactive:
+        import getpass
+        while True:
+            p1 = getpass.getpass("Admin password (at least 8 characters): ")
+            if len(p1) < 8:
+                pr("  password is too short, try again")
+                continue
+            if getpass.getpass("Type the password again: ") != p1:
+                pr("  passwords do not match, try again")
+                continue
+            pw = p1
+            break
+    generated = False
+    if not pw:
+        pw = rand_pw(18)  # no terminal and no HERO_ADMIN_PASS: generate one and print it
+        generated = True
+    return user, pw, generated
+
+
+def setup_admin(cli_user, port):
     init_db()
+    row = DB.one("SELECT username FROM admins LIMIT 1")
+    if row:
+        pr(f"  ok    admin account '{row['username']}' already exists, keeping it")
+        return None
+    user, pw, generated = ask_admin(cli_user)
     DB.q("INSERT INTO admins(username,pw) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET pw=excluded.pw",
          (user, hash_pw(pw)))
-    write_file(CONF + "/admin.txt", f"url: http://{local_ip()}:{port}\nuser: {user}\npassword: {pw}\n", 0o600)
-    return pw
+    note = f"password: {pw}\n" if generated else "password: the one you set during install\n"
+    write_file(CONF + "/admin.txt",
+               f"url: http://{local_ip()}:{port}\nuser: {user}\n{note}", 0o600)
+    return user, pw, generated
 
 
 def start_unit(unit):
@@ -1809,7 +1846,7 @@ def cmd_install(a):
         pr("\n[4/6] Admin account")
         if port_open("127.0.0.1", a.port) and not is_active("hero-cloud"):
             problem(f"port {a.port} is already used by another program")
-        pw = setup_admin(a.admin_user, a.port)
+        admin = setup_admin(a.admin_user, a.port)
         write_file(CONF + "/port", f"{a.port}\n")
         pr("\n[5/6] Starting the panel service")
         write_file("/etc/systemd/system/hero-cloud.service", panel_unit(a.port))
@@ -1824,12 +1861,13 @@ def cmd_install(a):
         pr("")
         pr("=" * 60)
         pr(f"  Panel URL : http://{ip}:{a.port}")
-        if pw:
-            pr(f"  Username  : {a.admin_user}")
-            pr(f"  Password  : {pw}")
+        if admin:
+            user, pw, generated = admin
+            pr(f"  Username  : {user}")
+            pr(f"  Password  : {pw if generated else 'the one you just set'}")
             pr(f"  Saved in  : {CONF}/admin.txt")
         else:
-            pr(f"  Login     : same as before (see {CONF}/admin.txt)")
+            pr(f"  Login     : your existing admin account (username and password unchanged)")
         pr("=" * 60)
         pr(f"  If the URL does not open from outside, allow TCP {a.port} in your hosting")
         pr("  provider's firewall / security group. Then run: python3 hero_panel.py doctor")
@@ -1881,7 +1919,7 @@ def main():
     s.add_argument("--port", type=int, default=6767)
     i = sub.add_parser("install", help="install everything and start the panel (add --agent for a node)")
     i.add_argument("--port", type=int, default=6767)
-    i.add_argument("--admin-user", default="admin")
+    i.add_argument("--admin-user", default="")
     i.add_argument("--agent", action="store_true")
     i.add_argument("--panel", default="")
     i.add_argument("--token", default="")
