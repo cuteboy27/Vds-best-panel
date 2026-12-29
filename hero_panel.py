@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from urllib.parse import urlparse
@@ -33,8 +34,8 @@ DATA_DIR = os.environ.get("HERO_DATA", "/var/lib/hero-cloud")
 DB_PATH = os.path.join(DATA_DIR, "hero.db")
 VM_DIR = os.path.join(DATA_DIR, "vms")
 IMG_DIR = os.path.join(DATA_DIR, "images")
-INSTALL_URL = os.environ.get(
-    "HERO_INSTALL_URL", "https://raw.githubusercontent.com/cuteboy27/hero-cloud/main/install.sh")
+RAW_URL = "https://raw.githubusercontent.com/cuteboy27/Vds-best-panel/main/hero_panel.py"
+PREFIX = os.environ.get("HERO_PREFIX", "")  # testing only: redirects /etc and /opt
 SESSION_TTL = 12 * 3600
 NODE_TIMEOUT = 90
 KINDS = ("kvm", "lxc", "docker")
@@ -519,7 +520,8 @@ def node_api(n):
 
 
 def join_cmd(panel_url, token):
-    return f"bash <(curl -fsSL {INSTALL_URL}) agent --panel {panel_url} --token {token}"
+    return (f"curl -fsSL {RAW_URL} -o /tmp/hero_panel.py && "
+            f"sudo python3 /tmp/hero_panel.py install --agent --panel {panel_url} --token {token}")
 
 
 def jobs_list(limit):
@@ -1491,7 +1493,11 @@ def cmd_serve(a):
         log("no admin account yet - run the create-admin command", "warn")
     threading.Thread(target=local_worker, daemon=True).start()
     threading.Thread(target=local_heartbeat, daemon=True).start()
-    srv = http.server.ThreadingHTTPServer((a.host, a.port), Handler)
+    try:
+        srv = http.server.ThreadingHTTPServer((a.host, a.port), Handler)
+    except OSError as e:
+        print(f"ERROR: cannot listen on {a.host}:{a.port} - {e}. Is another program using this port?", flush=True)
+        sys.exit(1)
     log(f"{APP} {VERSION} listening on http://{a.host}:{a.port}")
     try:
         srv.serve_forever()
@@ -1512,12 +1518,374 @@ def cmd_create_admin():
     print(f"admin '{user}' is ready")
 
 
+# ---------------------------------------------------------------- installer
+# One file does everything: packages, services, panel code, admin, firewall, checks.
+DRY = os.environ.get("HERO_DRY_RUN") == "1"  # test mode: print steps, run no system commands
+PANEL_DIR = "/opt/hero-cloud"
+CONF = "/etc/hero-cloud"
+ISSUES = []
+WARNINGS = []
+APT_PKGS = ["curl", "ca-certificates", "gnupg", "xz-utils", "iproute2", "procps", "qemu-utils",
+            "qemu-kvm", "libvirt-daemon-system", "libvirt-clients", "virtinst", "cloud-image-utils",
+            "genisoimage", "lxc", "docker.io"]
+DNF_PKGS = ["curl", "ca-certificates", "gnupg2", "xz", "iproute", "procps-ng", "qemu-img", "qemu-kvm",
+            "libvirt", "libvirt-daemon-kvm", "libvirt-daemon-config-network", "virt-install",
+            "genisoimage", "lxc", "docker"]
+
+
+def pr(msg=""):
+    print(msg, flush=True)
+
+
+def sp(path):
+    return PREFIX + path
+
+
+def sh(cmd, timeout=1800, input_text=None, show=True):
+    if DRY:
+        if show:
+            pr("  [dry-run] " + " ".join(cmd))
+        return 0, ""
+    rc, out = run(cmd, timeout=timeout, input_text=input_text)
+    if show:
+        pr(("  ok    " if rc == 0 else "  FAIL  ") + " ".join(cmd)[:110])
+        if rc != 0 and out.strip():
+            pr("        " + out.strip().splitlines()[-1][:300])
+    return rc, out
+
+
+def problem(msg):
+    ISSUES.append(msg)
+    pr("  !!    " + msg)
+
+
+def warning(msg):
+    WARNINGS.append(msg)
+    pr("  note  " + msg)
+
+
+def write_file(path, content, mode=0o644):
+    full = sp(path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(content)
+    os.chmod(full, mode)
+    pr(f"  ok    wrote {path}")
+
+
+def os_release():
+    info = {}
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                if "=" in line:
+                    k, _, v = line.strip().partition("=")
+                    info[k] = v.strip('"')
+    except OSError:
+        pass
+    return info
+
+
+def local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("1.1.1.1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "YOUR_SERVER_IP"
+
+
+def port_open(host, port, timeout=2):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def is_active(unit):
+    _, out = run(["systemctl", "is-active", unit], timeout=20)
+    return out.strip() == "active"
+
+
+def read_port():
+    try:
+        with open(sp(CONF + "/port")) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 6767
+
+
+def install_packages():
+    if shutil.which("apt-get"):
+        mgr, pkgs = "apt", APT_PKGS
+        os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+        sh(["apt-get", "update", "-y"], show=False)
+        rc, _ = sh(["apt-get", "install", "-y", *pkgs])
+    elif shutil.which("dnf"):
+        mgr, pkgs = "dnf", DNF_PKGS
+        sh(["dnf", "install", "-y", "epel-release"], show=False)
+        rc, _ = sh(["dnf", "install", "-y", *pkgs])
+    else:
+        problem("no apt or dnf found. Supported: Ubuntu 22.04/24.04, Debian 11/12, AlmaLinux 9, Rocky 9")
+        return
+    if rc != 0:
+        # one bad package name must not block the others: install them one by one
+        missing = []
+        for p in pkgs:
+            cmd = ["apt-get", "install", "-y", p] if mgr == "apt" else ["dnf", "install", "-y", p]
+            rc2, _ = sh(cmd, show=False)
+            if rc2 != 0:
+                missing.append(p)
+        if missing:
+            warning("not installed on this OS (that feature stays off): " + ", ".join(missing))
+    if not shutil.which("docker") and mgr == "dnf":
+        rc3, _ = sh(["dnf", "install", "-y", "podman", "podman-docker"])
+        if rc3 == 0:
+            sh(["systemctl", "enable", "--now", "podman.socket"], show=False)
+            pr("  ok    Docker CLI provided by podman (BDS type works)")
+    if not shutil.which("docker") and not DRY:
+        warning("Docker not available: BDS (Docker) VPS type is off")
+    if not shutil.which("virsh") and not DRY:
+        warning("libvirt not available: KVM VPS type is off")
+    if not shutil.which("lxc-create") and not DRY:
+        warning("LXC not available: LXC VPS type is off")
+
+
+def enable_services():
+    if not shutil.which("systemctl"):
+        problem("systemd (systemctl) not found. This installer needs a systemd server.")
+        return
+    rc, _ = sh(["systemctl", "enable", "--now", "libvirtd"], show=False)
+    if rc != 0:
+        rc, _ = sh(["systemctl", "enable", "--now", "virtqemud"], show=False)
+    if rc != 0 and shutil.which("virsh"):
+        warning("libvirt service did not start; check: systemctl status libvirtd")
+    sh(["virsh", "net-autostart", "default"], show=False)
+    sh(["virsh", "net-start", "default"], show=False)
+    sh(["systemctl", "enable", "--now", "lxc-net"], show=False)
+    sh(["systemctl", "enable", "--now", "docker"], show=False)
+
+
+def install_self():
+    dst = sp(PANEL_DIR + "/hero_panel.py")
+    src = os.path.abspath(__file__)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.realpath(src) != os.path.realpath(dst):
+        shutil.copy2(src, dst)
+    os.chmod(dst, 0o755)
+    pr(f"  ok    panel code in {PANEL_DIR}/hero_panel.py")
+
+
+def setup_admin(user, port):
+    creds = sp(CONF + "/admin.txt")
+    if os.path.exists(creds):
+        pr(f"  ok    existing admin kept (credentials in {CONF}/admin.txt)")
+        return None
+    pw = rand_pw(18)
+    init_db()
+    DB.q("INSERT INTO admins(username,pw) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET pw=excluded.pw",
+         (user, hash_pw(pw)))
+    write_file(CONF + "/admin.txt", f"url: http://{local_ip()}:{port}\nuser: {user}\npassword: {pw}\n", 0o600)
+    return pw
+
+
+def start_unit(unit):
+    sh(["systemctl", "daemon-reload"], show=False)
+    sh(["systemctl", "enable", unit], show=False)
+    sh(["systemctl", "restart", unit], show=False)
+    if DRY:
+        pr(f"  ok    service {unit} started")
+        return True
+    if is_active(unit):
+        pr(f"  ok    service {unit} is running")
+        return True
+    _, out = run(["journalctl", "-u", unit, "-n", "15", "--no-pager"], timeout=30)
+    problem(f"service {unit} is not running. Last log lines:\n" + out[-800:])
+    return False
+
+
+def open_firewall(port):
+    if shutil.which("ufw"):
+        _, out = sh(["ufw", "status"], show=False)
+        if "Status: active" in out:
+            sh(["ufw", "allow", f"{port}/tcp"], show=False)
+            pr(f"  ok    ufw: port {port} allowed")
+    if shutil.which("firewall-cmd"):
+        rc, _ = sh(["firewall-cmd", "--state"], show=False)
+        if rc == 0:
+            sh(["firewall-cmd", "--permanent", f"--add-port={port}/tcp"], show=False)
+            sh(["firewall-cmd", "--reload"], show=False)
+            pr(f"  ok    firewalld: port {port} allowed")
+    if shutil.which("iptables"):
+        rc, _ = sh(["iptables", "-C", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"], show=False)
+        if rc != 0:
+            sh(["iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"], show=False)
+            pr(f"  ok    iptables: port {port} allowed")
+        sh(["netfilter-persistent", "save"], show=False)
+
+
+def panel_unit(port):
+    return f"""[Unit]
+Description=Hero Cloud VPS Panel
+After=network-online.target libvirtd.service docker.service
+Wants=network-online.target
+
+[Service]
+Environment=HERO_DATA={DATA_DIR}
+ExecStart={sys.executable} {PANEL_DIR}/hero_panel.py serve --host 0.0.0.0 --port {port}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def agent_unit():
+    return f"""[Unit]
+Description=Hero Cloud node agent
+After=network-online.target libvirtd.service docker.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile={CONF}/agent.env
+ExecStart={sys.executable} {PANEL_DIR}/hero_panel.py agent
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def wait_port(port, seconds=25):
+    for _ in range(seconds):
+        if port_open("127.0.0.1", port):
+            return True
+        time.sleep(1)
+    return False
+
+
+def cmd_install(a):
+    if DRY:
+        pr("[DRY RUN] printing steps only, nothing is changed")
+    elif os.geteuid() != 0:
+        sys.exit("run as root:  sudo python3 hero_panel.py install")
+    if not 1 <= a.port <= 65535:
+        sys.exit("port must be 1-65535")
+    if a.agent and (not a.panel or not a.token):
+        sys.exit("node install needs --panel URL and --token TOKEN")
+    osr = os_release()
+    pr(f"Hero Cloud installer | OS: {osr.get('PRETTY_NAME', 'unknown')} | mode: {'node' if a.agent else 'panel'}")
+
+    pr("\n[1/6] Installing packages")
+    install_packages()
+    pr("\n[2/6] Starting virtualization services")
+    enable_services()
+    pr("\n[3/6] Installing panel code")
+    install_self()
+
+    if a.agent:
+        pr("\n[4/6] Node settings")
+        write_file(CONF + "/agent.env",
+                   f"HERO_DATA={DATA_DIR}\nHERO_PANEL={a.panel}\nHERO_TOKEN={a.token}\n", 0o600)
+        pr("\n[5/6] Starting node agent")
+        write_file("/etc/systemd/system/hero-agent.service", agent_unit())
+        start_unit("hero-agent")
+        pr("\n[6/6] Testing connection to the panel")
+        if not DRY:
+            try:
+                http_json(a.panel.rstrip("/") + "/api/me", "GET", None, {})
+                pr("  ok    panel reachable")
+            except urllib.error.HTTPError:
+                pr("  ok    panel reachable (login needed for the browser, that is normal)")
+            except OSError as e:
+                problem(f"cannot reach the panel at {a.panel}: {e}. Check the panel IP, port and firewall.")
+        pr("\nNode agent installed. It shows as online in the panel within about 10 seconds.")
+    else:
+        pr("\n[4/6] Admin account")
+        if port_open("127.0.0.1", a.port) and not is_active("hero-cloud"):
+            problem(f"port {a.port} is already used by another program")
+        pw = setup_admin(a.admin_user, a.port)
+        write_file(CONF + "/port", f"{a.port}\n")
+        pr("\n[5/6] Starting the panel service")
+        write_file("/etc/systemd/system/hero-cloud.service", panel_unit(a.port))
+        start_unit("hero-cloud")
+        open_firewall(a.port)
+        pr("\n[6/6] Checking the port")
+        if DRY or wait_port(a.port):
+            pr(f"  ok    port {a.port} is listening on this server")
+        else:
+            problem(f"port {a.port} is not listening. Run: journalctl -u hero-cloud -n 50")
+        ip = local_ip()
+        pr("")
+        pr("=" * 60)
+        pr(f"  Panel URL : http://{ip}:{a.port}")
+        if pw:
+            pr(f"  Username  : {a.admin_user}")
+            pr(f"  Password  : {pw}")
+            pr(f"  Saved in  : {CONF}/admin.txt")
+        else:
+            pr(f"  Login     : same as before (see {CONF}/admin.txt)")
+        pr("=" * 60)
+        pr(f"  If the URL does not open from outside, allow TCP {a.port} in your hosting")
+        pr("  provider's firewall / security group. Then run: python3 hero_panel.py doctor")
+
+    if WARNINGS:
+        pr("\nOptional items not ready (the rest works):")
+        for w in WARNINGS:
+            pr("  - " + w)
+    if ISSUES:
+        pr("\nPROBLEMS FOUND:")
+        for i in ISSUES:
+            pr("  - " + i)
+        sys.exit(1)
+    pr("\nInstall finished with no errors.")
+
+
+def cmd_doctor():
+    port = read_port()
+    results = []
+
+    def chk(name, ok, detail=""):
+        results.append(ok)
+        pr(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
+
+    pr(f"Hero Cloud doctor - panel port {port}")
+    chk("running as root", os.geteuid() == 0)
+    chk("panel code installed", os.path.exists(sp(PANEL_DIR + "/hero_panel.py")))
+    chk("hero-cloud service running", is_active("hero-cloud"))
+    chk(f"port {port} listening on this server", port_open("127.0.0.1", port))
+    chk("admin credentials file", os.path.exists(sp(CONF + "/admin.txt")))
+    needs = {"virsh": "KVM", "virt-install": "KVM", "qemu-img": "KVM", "cloud-localds": "KVM",
+             "lxc-create": "LXC", "docker": "BDS (Docker)", "wall": "wall messages"}
+    for tool, feature in needs.items():
+        chk(f"tool {tool}", shutil.which(tool) is not None, f"needed for {feature}")
+    if shutil.which("virsh"):
+        rc, _ = run(["virsh", "-c", "qemu:///system", "list"], timeout=30)
+        chk("libvirt reachable", rc == 0)
+    pr(f"\nPanel URL: http://{local_ip()}:{port}")
+    fails = results.count(False)
+    pr(f"{len(results) - fails}/{len(results)} checks passed")
+    return 0 if fails == 0 else 1
+
+
 def main():
     ap = argparse.ArgumentParser(prog="hero_panel.py", description=f"{APP} VPS panel {VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the web panel")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=6767)
+    i = sub.add_parser("install", help="install everything and start the panel (add --agent for a node)")
+    i.add_argument("--port", type=int, default=6767)
+    i.add_argument("--admin-user", default="admin")
+    i.add_argument("--agent", action="store_true")
+    i.add_argument("--panel", default="")
+    i.add_argument("--token", default="")
+    sub.add_parser("doctor", help="check every component and the panel port")
     sub.add_parser("create-admin", help="create or reset the admin (reads HERO_ADMIN_USER / HERO_ADMIN_PASS)")
     g = sub.add_parser("agent", help="run as a remote node agent")
     g.add_argument("--panel", default=os.environ.get("HERO_PANEL", ""))
@@ -1526,6 +1894,10 @@ def main():
     a = ap.parse_args()
     if a.cmd == "serve":
         cmd_serve(a)
+    elif a.cmd == "install":
+        cmd_install(a)
+    elif a.cmd == "doctor":
+        sys.exit(cmd_doctor())
     elif a.cmd == "create-admin":
         cmd_create_admin()
     elif a.cmd == "agent":
