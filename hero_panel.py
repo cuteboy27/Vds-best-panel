@@ -1696,17 +1696,7 @@ def ask_admin(cli_user):
     if pw and len(pw) < 8:
         sys.exit("HERO_ADMIN_PASS must be at least 8 characters")
     if not pw and interactive:
-        import getpass
-        while True:
-            p1 = getpass.getpass("Admin password (at least 8 characters): ")
-            if len(p1) < 8:
-                pr("  password is too short, try again")
-                continue
-            if getpass.getpass("Type the password again: ") != p1:
-                pr("  passwords do not match, try again")
-                continue
-            pw = p1
-            break
+        pw = ask_password()
     generated = False
     if not pw:
         pw = rand_pw(18)  # no terminal and no HERO_ADMIN_PASS: generate one and print it
@@ -1714,11 +1704,37 @@ def ask_admin(cli_user):
     return user, pw, generated
 
 
+def ask_password():
+    import getpass
+    while True:
+        p1 = getpass.getpass("Admin password (at least 8 characters): ")
+        if len(p1) < 8:
+            pr("  password is too short, try again")
+            continue
+        if getpass.getpass("Type the password again: ") != p1:
+            pr("  passwords do not match, try again")
+            continue
+        return p1
+
+
 def setup_admin(cli_user, port):
     init_db()
     row = DB.one("SELECT username FROM admins LIMIT 1")
     if row:
-        pr(f"  ok    admin account '{row['username']}' already exists, keeping it")
+        user = row["username"]
+        pr(f"  ok    admin account '{user}' already exists")
+        if sys.stdin.isatty() and not DRY:
+            answer = input("        Set a NEW password for this account now? [y/N]: ").strip().lower()
+            if answer == "y":
+                pw = os.environ.get("HERO_ADMIN_PASS", "") or ask_password()
+                if len(pw) < 8:
+                    sys.exit("HERO_ADMIN_PASS must be at least 8 characters")
+                DB.q("UPDATE admins SET pw=? WHERE username=?", (hash_pw(pw), user))
+                write_file(CONF + "/admin.txt",
+                           f"url: http://{local_ip()}:{port}\nuser: {user}\npassword: the one you set during install\n",
+                           0o600)
+                pr("  ok    admin password updated")
+                return user, pw, False
         return None
     user, pw, generated = ask_admin(cli_user)
     DB.q("INSERT INTO admins(username,pw) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET pw=excluded.pw",
