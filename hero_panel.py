@@ -31,7 +31,7 @@ import uuid
 from urllib.parse import unquote, urlparse
 
 APP = "Hero Cloud"
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 THEMES = ("sunset", "ocean", "forest", "daylight")
 DATA_DIR = os.environ.get("HERO_DATA", "/var/lib/hero-cloud")
 DB_PATH = os.path.join(DATA_DIR, "hero.db")
@@ -1944,6 +1944,9 @@ td a[style*="700"]{font-weight:500!important}
   .side{position:fixed;left:0;top:0;bottom:0;width:min(290px,86vw);height:auto;transform:translateX(-102%);visibility:hidden;transition:transform .22s,visibility .22s}
   body.nav-open .side{transform:none;visibility:visible}
   body.nav-open .scrim{display:block;position:fixed;inset:0;z-index:45;background:rgb(10 6 16 / .6)}
+  .edge-nav-btn{position:fixed;left:0;top:42%;z-index:44;display:grid;place-items:center;width:27px;height:58px;padding:0;border:1px solid var(--line2);border-left:0;border-radius:0 13px 13px 0;background:var(--panel);color:var(--text);box-shadow:0 8px 24px rgb(0 0 0 / .24);cursor:pointer;opacity:.96}
+  .edge-nav-btn svg{width:18px;height:18px}
+  body.nav-open .edge-nav-btn{opacity:0;pointer-events:none}
   .menu-btn{display:inline-grid;flex:0 0 40px;width:40px;height:40px}
   .topbar{padding:8px 16px;min-height:60px}
   .live span{display:none}
@@ -2392,6 +2395,11 @@ td a[style*="700"]{font-weight:500!important}
 #view .con-body{flex:1;min-height:68vh}
 #view #term-out{min-height:66vh;max-height:none}
 @media(max-width:1000px){#view .terminal,#view .console-wrap,#view .term-wrap{min-height:68vh}#view .con-big{min-height:72vh}#view .con-body{min-height:62vh}#view #term-out{min-height:62vh}}
+/* Expanded console workspace: use the available viewport and keep input reachable. */
+#view .con-big{min-height:calc(100vh - 150px);min-height:calc(100dvh - 150px)}
+#view .con-big .con-body{min-height:calc(100vh - 255px);min-height:calc(100dvh - 255px)}
+#view .con-big #term-out{min-height:100%;max-height:none}
+@media(max-width:1000px){#view .con-big{min-height:calc(100dvh - 105px)}#view .con-big .con-body{min-height:calc(100dvh - 205px)}#view .con-big #term-out{min-height:calc(100dvh - 215px)}}
 </style>
 </head>
 <body>
@@ -2456,6 +2464,7 @@ td a[style*="700"]{font-weight:500!important}
 <!-- ============ APP ============ -->
 <div id="app" class="hidden">
   <div class="scrim" data-act="menu-close"></div>
+  <button class="edge-nav-btn" type="button" data-act="menu" aria-label="Open side navigation" aria-controls="side" title="Open menu"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <aside class="side" id="side">
     <div class="brand"><span class="logo-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M6.700 19a5.200 5.200 0 0 1-.7-10.350 6.800 6.800 0 0 1 12.900-1.300A5.900 5.900 0 0 1 17.800 19zM13 7.500l-4 5.200h2.600L11 16.500l4-5.200h-2.600z"/></svg></span><span id="side-name">Hero Cloud<small id="side-ver">Control panel</small></span></div>
     <nav class="nav" id="nav"></nav>
