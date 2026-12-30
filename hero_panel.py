@@ -1956,6 +1956,24 @@ td a[style*="700"]{font-weight:500!important}
 }
 @media(max-width:1000px) and (min-width:721px){.srow{grid-template-columns:minmax(180px,1fr) minmax(180px,1fr) 104px 18px}}
 @media(max-width:720px){
+  /* Persistent mobile icon rail, matching the desktop sidebar navigation. */
+  #app{grid-template-columns:minmax(0,1fr)}
+  .side{position:fixed;left:0;top:0;bottom:0;width:64px;height:100dvh;min-height:0;padding:12px 7px;gap:16px;transform:none;visibility:visible;overflow-y:auto;overflow-x:hidden;border-right:1px solid var(--line);z-index:50}
+  .side .brand{padding:0;justify-content:center}
+  .side .brand>span:not(.logo-mark){display:none}
+  .nav{gap:5px}
+  .nav .sec{display:none}
+  .nav a{justify-content:center;gap:0;min-height:44px;padding:8px 0;border-radius:12px}
+  .nav a span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .side .foot{padding:5px;justify-content:center;background:transparent}
+  .side .foot .me{display:none}
+  .side .foot .icon-btn{width:42px;height:42px}
+  .main-wrap{margin-left:64px;min-width:0}
+  .menu-btn{display:none!important}
+  body.nav-open .scrim{display:none!important}
+  main{padding-left:12px;padding-right:12px}
+  .topbar{padding-left:12px;padding-right:12px}
+  .dock{display:none!important}
   .welcome{grid-template-columns:minmax(0,1fr);min-height:0;border-radius:24px}
   .welcome>div{padding:26px 24px 0}
   .welcome p{margin:8px 0 18px;font-size:15px}
@@ -3318,7 +3336,7 @@ function pCreate(){
           return '<option value="' + esc(u.id) + '"' + (C.owner === u.id ? " selected" : "") + '>' + esc(u.username) + ' (' + esc(u.role) + ')</option>';
         }).join("") + '</select></div>';
     }
-    $("#view").innerHTML = pageHead("Create a server", "Pick a type, an operating system and a size. A free IPv4 address is assigned automatically.", "")
+    $("#view").innerHTML = pageHead("Create a server", "Pick a type, an operating system and a size. Dedicated IPv4 is optional and assigned automatically when available.", "")
       + '<form data-form="create" class="grid3" style="align-items:start">'
       + '<div class="stack">'
       +   '<div class="panel">' + panelHead("layers", "Server type") + '<div id="type-seg"></div></div>'
@@ -7168,12 +7186,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with DB.lock:
                 ip = DB.one("SELECT * FROM ips WHERE vps_id=?", (v["id"],))
                 if not ip and v["kind"] in ("kvm", "lxc"):
+                    # IPv4 is optional during reinstall too; keep the guest on its default network.
                     ip = DB.one("SELECT * FROM ips WHERE node_id=? AND vps_id IS NULL ORDER BY id LIMIT 1",
                                 (node["id"],))
-                    if not ip:
-                        raise ApiError(409, "no free dedicated IPv4 on this node")
-                    DB.q("UPDATE ips SET vps_id=? WHERE id=?", (v["id"], ip["id"]))
-                    DB.q("UPDATE vps SET ip=? WHERE id=?", (ip["ip"], v["id"]))
+                    if ip:
+                        DB.q("UPDATE ips SET vps_id=? WHERE id=?", (v["id"], ip["id"]))
+                        DB.q("UPDATE vps SET ip=? WHERE id=?", (ip["ip"], v["id"]))
                 DB.q("UPDATE vps SET os=?, root_pass=?, state='creating', note='reinstalling' WHERE id=?",
                      (o["name"], pw, v["id"]))
             payload = build_payload(host_name(v), v["kind"], o, v["vcpu"], v["ram_mb"], v["disk_gb"], pw, ip, node)
