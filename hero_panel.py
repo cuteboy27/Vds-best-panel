@@ -1339,14 +1339,7 @@ def vps_create(b, user, uid, is_admin=False):
             raise ApiError(409, f"server limit reached ({limit} per account)")
         if DB.one("SELECT id FROM vps WHERE name=?", (name,)):
             raise ApiError(409, "VPS name already exists")
-        ip = None
-        if kind in ("kvm", "lxc"):
-            # every KVM and LXC server gets its own dedicated IPv4, assigned automatically
-            ip = DB.one("SELECT * FROM ips WHERE node_id=? AND vps_id IS NULL ORDER BY id LIMIT 1",
-                        (node["id"],))
-            if not ip:
-                raise ApiError(409, "no free dedicated IPv4 on this node. Order one and add it under IPv4 pools")
-            DB.q("UPDATE ips SET vps_id=? WHERE id=?", (vid, ip["id"]))
+        ip = None  # no manual IPv4 pool/selection; guest uses the node default network
         DB.q("INSERT INTO vps(id,name,node_id,kind,os,vcpu,ram_mb,disk_gb,ip,root_pass,state,created,note,owner,expires_at,res) "
              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
              (vid, name, node["id"], kind, o["name"], vcpu, ram, disk,
@@ -2366,6 +2359,21 @@ td a[style*="700"]{font-weight:500!important}
 @media(max-width:1000px) and (max-height:500px){
   .mob-card{max-height:94vh;max-height:94dvh}
 }
+/* Clean, compact authentication screen */
+#auth .stage{min-height:100svh;display:grid;align-content:center;max-width:560px;margin:0 auto;padding:28px 22px}
+#auth .stage-top{justify-content:center;margin-bottom:28px}
+#auth .stage-top nav,#auth .pitch,#auth .landing{display:none!important}
+#auth .stage-in{display:block;padding:0}
+#auth .card{max-width:460px;margin:0 auto;padding:clamp(22px,5vw,38px);border:1px solid var(--line);border-radius:28px}
+#auth .card h2{font-size:clamp(25px,4vw,32px)}
+#auth .card .sub{margin-bottom:24px}
+@media(max-width:600px){#auth .stage{padding:18px 14px}#auth .stage-top{margin-bottom:18px}#auth .card{border-radius:23px}}
+/* Give the VPS terminal more working room */
+#view .terminal,#view .console-wrap,#view .term-wrap{min-height:72vh}
+#view .con-big{min-height:76vh;display:flex;flex-direction:column}
+#view .con-body{flex:1;min-height:68vh}
+#view #term-out{min-height:66vh;max-height:none}
+@media(max-width:1000px){#view .terminal,#view .console-wrap,#view .term-wrap{min-height:68vh}#view .con-big{min-height:72vh}#view .con-body{min-height:62vh}#view #term-out{min-height:62vh}}
 </style>
 </head>
 <body>
@@ -2379,11 +2387,6 @@ td a[style*="700"]{font-weight:500!important}
       <nav aria-label="On this page"><a href="#how" data-jump="how">How it works</a><a href="#types" data-jump="types">Server types</a><a href="#faq" data-jump="faq">Questions</a></nav>
     </header>
     <div class="stage-in">
-      <div class="pitch">
-        <h1>Your own server, ready when you are.</h1>
-        <p>Create a KVM or LXC server, watch it install in your browser, then log in as root. Every one comes with its own IPv4 address.</p>
-        <div id="art"></div>
-      </div>
       <div class="card">
       <div class="tabs" role="tablist">
         <button type="button" id="tab-login" class="on" data-auth="login">Sign in</button>
@@ -2429,70 +2432,7 @@ td a[style*="700"]{font-weight:500!important}
     </div>
   </div>
 
-  <div class="landing">
-    <section class="split">
-      <div>
-        <h2 class="land-h">The console is the server.</h2>
-        <p class="land-sub">Follow the install line by line. When it is done, the same screen asks for your username and password, and you are in. Run commands, update packages or reset the root password without installing any software on your phone or computer.</p>
-      </div>
-      <div class="demo-con" role="img" aria-label="Example of the console: install finishes, root logs in, and a package update runs">
-        <header>root@my-server</header>
-        <pre>KVM VM my-server created and started
-<em>my-server login:</em> root
-<em>Password:</em>
-<i>Welcome to Ubuntu 24.04 LTS on my-server.</i>
-<em>root@my-server:~#</em> apt-get update
-Reading package lists...
-[exit 0]
-<em>root@my-server:~#</em> _</pre>
-      </div>
-    </section>
 
-    <section id="how">
-      <h2 class="land-h">From new account to root login</h2>
-      <ol class="land-steps">
-        <li><h3>Choose a system</h3><p>Pick KVM, LXC or BDS, then Ubuntu, Debian, AlmaLinux or Rocky Linux. Alpine is there where the type supports it.</p></li>
-        <li><h3>Set size and time</h3><p>Choose vCPU, memory and disk. Then choose 7 days, 30 days, 3 months, 6 months or 1 year.</p></li>
-        <li><h3>Get your address</h3><p>Your IPv4 address and root password are on the server page as soon as you press create.</p></li>
-        <li><h3>Log in</h3><p>When the install finishes, sign in from the console or with SSH and start working.</p></li>
-      </ol>
-    </section>
-
-    <section id="types">
-      <h2 class="land-h">Three kinds of server</h2>
-      <p class="land-sub">Not sure which one you need? KVM works for almost everything. LXC is lighter and starts sooner.</p>
-      <table class="kinds">
-        <thead><tr><th></th><th>KVM</th><th>LXC</th><th>BDS</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">What it is</th><td data-l="KVM">A full virtual machine</td><td data-l="LXC">A Linux container</td><td data-l="BDS">A Docker environment</td></tr>
-          <tr><th scope="row">Kernel</th><td data-l="KVM">Its own</td><td data-l="LXC">Shared with the host</td><td data-l="BDS">Shared with the host</td></tr>
-          <tr><th scope="row">Dedicated IPv4</th><td data-l="KVM">Included, assigned automatically</td><td data-l="LXC">Included, assigned automatically</td><td data-l="BDS">Not assigned automatically</td></tr>
-          <tr><th scope="row">Good for</th><td data-l="KVM">Websites, databases, VPNs, custom kernels</td><td data-l="LXC">Game servers, bots, small sites</td><td data-l="BDS">Single apps and quick tests</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section>
-      <h2 class="land-h">What you can do from the panel</h2>
-      <dl class="facts">
-        <div><dt>See live CPU, memory and disk</dt><dd>Usage sits right under the size of your plan and keeps updating while the page is open.</dd></div>
-        <div><dt>Control the power</dt><dd>Start, restart, stop or force power off, from your phone or your computer.</dd></div>
-        <div><dt>Change the operating system</dt><dd>Reinstall with a different system whenever you want. You type the server name first, so it never happens by accident.</dd></div>
-        <div><dt>Keep your account private</dt><dd>You see only your own servers and passwords. You can check which devices are signed in and sign the others out.</dd></div>
-      </dl>
-    </section>
-
-    <section class="faq" id="faq">
-      <h2 class="land-h">Questions people ask</h2>
-      <details><summary>What is a dedicated IPv4?</summary><p>Each KVM and LXC server gets its own public IPv4 address from the node's pool. It is assigned when the server is created and shown on the server page. If the pool is empty, the administrator adds more addresses under IPv4 pools.</p></details>
-      <details><summary>Do I get full root access?</summary><p>Yes. KVM servers are full virtual machines with their own kernel. LXC and BDS servers run as root inside their own environment. The root username and password are on your server page.</p></details>
-      <details><summary>How long does a server run?</summary><p>You choose the validity when you create the server, from 7 days up to a year. When the time ends, the server is stopped. An administrator can extend it, and the server page shows the end date and how many days are left.</p></details>
-      <details><summary>Can I upgrade CPU, memory or disk later?</summary><p>Yes. Plan changes are made by the administrator from the Plan tab. Disk can only grow, so choose the size you need with some room to spare.</p></details>
-      <details><summary>Can other customers see my servers?</summary><p>No. Each account sees only its own servers, root passwords, console output and activity. Administrators can manage every server on the platform.</p></details>
-    </section>
-
-    <footer class="land-foot"><span>Hero Cloud</span><span id="auth-ver">v2.2.0</span></footer>
-  </div>
 </section>
 
 <!-- ============ APP ============ -->
@@ -2884,7 +2824,7 @@ function welcome(vps){
 }
 
 function srvRow(v){
-  return '<a class="srow" href="#/servers/' + esc(v.id) + '"><div class="srv-t">' + badgeName(v.os, "") + '<div class="grow"><b>' + esc(v.name) + '</b><span class="small muted">' + esc(v.ip || "No IPv4 address") + '</span></div></div>'
+  return '<a class="srow" href="#/servers/' + esc(v.id) + '"><div class="srv-t">' + badgeName(v.os, "") + '<div class="grow"><b>' + esc(v.name) + '</b><span class="small muted">' + esc(v.ip || "0.0.0.0") + '</span></div></div>'
     + miniBars(v) + (v.suspended ? '<span class="pill bad">Suspended</span>' : statePill(v.state)) + icon("arrow", "sm") + '</a>';
 }
 
@@ -3245,7 +3185,7 @@ function vpsTable(rows, opt){
       + '<td>' + kindTag(v.kind) + '</td>'
       + (opt.node ? '<td class="small" style="white-space:nowrap">' + esc(v.node_name || "-") + '</td>' : '')
       + '<td class="small" style="white-space:nowrap">' + esc(v.vcpu) + ' vCPU, ' + gb(v.ram_mb) + '<div class="muted">' + esc(v.disk_gb) + ' GB disk</div></td>'
-      + '<td class="mono small">' + (v.ip ? esc(v.ip) : '<span class="dim">none</span>') + '</td>'
+      + '<td class="mono small">' + (v.ip ? esc(v.ip) : '<span class="mono">0.0.0.0</span>') + '</td>'
       + '<td>' + (v.suspended ? '<span class="pill bad">Suspended</span>' : statePill(v.state)) + '</td>'
       + '<td class="acts" style="text-align:right">' + (opt.brief ? '<a class="btn ghost sm" href="#/servers/' + esc(v.id) + '">Manage</a>' : vpsActions(v, opt.pick)) + '</td></tr>';
   }).join("");
@@ -3333,7 +3273,7 @@ function srvCard(v){
   return '<article class="srv"><div class="srv-t">' + badgeName(v.os, "") + '<div class="grow"><a class="n" href="#/servers/' + esc(v.id) + '">' + esc(v.name) + '</a><div class="small muted">' + esc(v.os) + '</div></div>' + kindTag(v.kind) + '</div>'
     + '<div class="spread">' + (v.suspended ? '<span class="pill bad">Suspended</span>' : (v.note === "deleting" ? '<span class="pill warn">Deleting</span>' : statePill(v.state))) + '<span class="small muted">' + esc(v.vcpu) + ' vCPU, ' + gb(v.ram_mb) + ', ' + esc(v.disk_gb) + ' GB disk</span></div>'
     + miniBars(v, true)
-    + '<div class="srv-ip"><span>' + (v.ip ? esc(v.ip) : '<span class="dim">No IPv4 address</span>') + '</span><span class="row" style="gap:8px;flex-wrap:nowrap">' + expiryPill(v) + (v.ip ? '<button class="icon-btn" type="button" data-copy="' + esc(v.ip) + '" title="Copy address" aria-label="Copy address">' + icon("copy") + '</button>' : '') + '</span></div>'
+    + '<div class="srv-ip"><span>' + (v.ip ? esc(v.ip) : '<span class="mono">0.0.0.0</span>') + '</span><span class="row" style="gap:8px;flex-wrap:nowrap">' + expiryPill(v) + (v.ip ? '<button class="icon-btn" type="button" data-copy="' + esc(v.ip) + '" title="Copy address" aria-label="Copy address">' + icon("copy") + '</button>' : '') + '</span></div>'
     + '<div class="srv-b"><span class="row" style="gap:7px;flex-wrap:nowrap">' + (on ? b("stop", "stop", "Stop", "warn", busy) : b("start", "start", "Start", "go", busy || locked(v))) + b("restart", "restart", "Restart", "", busy || !on || locked(v))
     + '<a class="icon-btn" href="#/servers/' + esc(v.id) + '/console" title="Console" aria-label="Console of ' + esc(v.name) + '">' + icon("terminal") + '</a></span>'
     + '<a class="btn sm" href="#/servers/' + esc(v.id) + '">Manage</a></div></article>';
@@ -3981,7 +3921,7 @@ function tabMaintenance(v){
     +     '<p class="muted small" style="margin:0 0 14px">Every install, update and password step shows up here, line by line.</p>'
     +     '<a class="btn ghost" href="#/servers/' + esc(v.id) + '/console">' + icon("terminal", "sm") + 'Open console</a></div>'
     +   '<div class="panel">' + panelHead("globe", "Access")
-    +     '<p class="muted small" style="margin:0 0 14px">' + (v.ip ? "Dedicated IPv4 " + esc(v.ip) : "No dedicated IPv4 yet") + '</p>'
+    +     '<p class="muted small" style="margin:0 0 14px">' + (v.ip ? "IPv4 " + esc(v.ip) : "IPv4 0.0.0.0 (not assigned)") + '</p>'
     +     (v.ip ? '<button class="btn ghost" type="button" data-copy="ssh root@' + esc(v.ip) + '">' + icon("copy", "sm") + 'Copy SSH command</button>' : '')
     +   '</div>'
     + '</div>';
@@ -4378,7 +4318,6 @@ function pSettings(){
       +   '<div class="spread"><div><div class="b">Customers can create LXC servers</div><div class="small muted">LXC containers share the host kernel and are less isolated than KVM. Turn this on only for people you trust.</div></div>'
       +     '<label class="toggle"><input type="checkbox" id="s-lxc"' + (s.lxc_customers ? " checked" : "") + ' aria-label="Customers can create LXC servers"><span></span></label></div>'
       +   '<div class="field" style="margin:0"><label class="lbl" for="s-max">Servers per account</label><input id="s-max" type="number" min="0" max="1000" value="' + esc(s.max_vps) + '"><div class="hint">Maximum servers a customer can own. 0 means unlimited. Administrators are not limited.</div></div>'
-      +   '<div class="field" style="margin:0"><label class="lbl" for="s-ipv4">Dedicated IPv4 order link</label><input id="s-ipv4" type="url" maxlength="300" value="' + esc(s.ipv4_order_url || "") + '" placeholder="https://your-store.example/ipv4"><div class="hint">Shown as &quot;Order another IPv4&quot; on every server. Leave empty to hide it.</div></div>'
       +   '<div class="field" style="margin:0"><label class="lbl" for="s-op">Background darkness <span id="s-op-v" class="mono">' + esc(op) + '%</span></label><input id="s-op" type="range" min="0" max="90" value="' + esc(op) + '"><div class="hint">Darkens the background so text stays readable.</div></div>'
       +   '<div class="field" style="margin:0"><span class="lbl">Panel theme</span><div class="themes" id="s-themes">' + THEMES.map(function(x){
             return '<button type="button" data-act="theme-pick" data-theme-id="' + x[0] + '" class="' + ((s.theme || "sunset") === x[0] ? "on" : "") + '"><span class="sw ' + x[0] + '"></span><span>' + x[1] + '<span class="small muted" style="display:block;font-weight:400">' + x[2] + '</span></span></button>';
@@ -4851,7 +4790,7 @@ function handleSubmit(form){
       return api("GET", "/api/me").then(function(me){ S.me = me; $("#me-name").textContent = me.username; });
     });
   } else if(kind === "settings"){
-    p = api("POST", "/api/settings", {panel_name: $("#s-name").value.trim(), registration: $("#s-reg").checked, max_vps: Number($("#s-max").value), bg_opacity: Number($("#s-op").value), ipv4_order_url: $("#s-ipv4").value.trim(), lxc_customers: $("#s-lxc").checked, theme: ($("#s-themes .on") || document.body).getAttribute("data-theme-id") || "sunset"}).then(function(res){
+    p = api("POST", "/api/settings", {panel_name: $("#s-name").value.trim(), registration: $("#s-reg").checked, max_vps: Number($("#s-max").value), bg_opacity: Number($("#s-op").value), ipv4_order_url: $("#s-ipv4") ? $("#s-ipv4").value.trim() : "", lxc_customers: $("#s-lxc").checked, theme: ($("#s-themes .on") || document.body).getAttribute("data-theme-id") || "sunset"}).then(function(res){
       S.pub = Object.assign(S.pub || {}, res);
       try { localStorage.removeItem("hero-theme"); } catch(e){}
       $("#side-name").innerHTML = esc(res.name) + '<small id="side-ver">Control panel</small>';
